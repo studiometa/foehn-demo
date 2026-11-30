@@ -12,6 +12,7 @@ declare(strict_types=1);
  * Exits non-zero on the first failure so CI stops with a readable message.
  */
 
+use Studiometa\Foehn\Blocks\PrepublishChecks;
 use Studiometa\Foehn\Config\FoehnConfig;
 use Studiometa\Foehn\Contracts\ImageTransformer;
 use Studiometa\Foehn\Discovery;
@@ -224,6 +225,8 @@ $results->containsAll(
         'theme/press-kit',
         'theme/facts',
         'theme/fact',
+        'theme/faq',
+        'theme/faq-question',
     ],
     array_keys(WP_Block_Type_Registry::get_instance()->get_all_registered()),
 );
@@ -235,6 +238,12 @@ $results->same(
     'a fact goes in a facts block only',
     ['theme/facts'],
     $blockTypes->get_registered('theme/fact')?->parent,
+);
+
+$results->same(
+    'a FAQ question goes in a FAQ block only',
+    ['theme/faq'],
+    $blockTypes->get_registered('theme/faq-question')?->parent,
 );
 
 $results->true(
@@ -285,8 +294,65 @@ $results->containsAll(
 // than the key alone.
 $results->containsAll(
     'demo post meta is registered against its post type',
-    ['client', 'year', 'location', 'camera', 'film'],
+    [
+        'client',
+        'year',
+        'location',
+        'camera',
+        'capture_format',
+        'film',
+        'credits',
+        'prints',
+        'prints_email',
+        'prints_phone',
+    ],
     array_keys(get_registered_meta_keys('post', 'project')),
+);
+
+// The keys with a control get a field in the "Fields" meta box of the edit screen.
+// add_meta_box() is in the admin includes, and the box is only added for a user who
+// can edit its fields — WP-CLI runs with none, so this asks as an administrator.
+require_once ABSPATH . 'wp-admin/includes/template.php';
+wp_set_current_user(1);
+$projectId = (int) (get_posts(['post_type' => 'project', 'name' => 'corridors', 'fields' => 'ids'])[0] ?? 0);
+do_action('add_meta_boxes_project', get_post($projectId));
+$metaBox =
+    $GLOBALS['wp_meta_boxes']['project']['advanced']['default'][Studiometa\Foehn\PostTypes\PostMetaBox::ID] ?? null;
+$results->true('a project has the Fields meta box', is_array($metaBox));
+
+// Drawn as the edit screen draws it, with the values ProjectSeeder saved.
+ob_start();
+if (is_array($metaBox)) {
+    call_user_func($metaBox['callback'], get_post($projectId));
+}
+$metaBoxForm = (string) ob_get_clean();
+wp_set_current_user(0);
+
+$results->true(
+    'the Fields meta box selects the saved option of the format select',
+    str_contains($metaBoxForm, '<select id="foehn_meta[capture_format]" name="foehn_meta[capture_format]"')
+    && str_contains($metaBoxForm, '<option value="medium" selected="selected">Medium format film</option>'),
+);
+$results->true(
+    'the Fields meta box draws the email, url and tel inputs',
+    str_contains($metaBoxForm, '<input type="email" id="foehn_meta[prints_email]"')
+    && str_contains($metaBoxForm, '<input type="url" id="foehn_meta[film]"')
+    && str_contains(
+        $metaBoxForm,
+        '<input type="tel" id="foehn_meta[prints_phone]" name="foehn_meta[prints_phone]" value="+33 3 88 00 00 01"',
+    ),
+);
+$results->true('the Fields meta box checks the checkbox the seeder saved as 1', str_contains(
+    $metaBoxForm,
+    'name="foehn_meta[prints]" value="1" checked="checked"',
+));
+$results->true(
+    'the Fields meta box puts the credits in a textarea',
+    (bool) preg_match('~<textarea id="foehn_meta\[credits\]"[^>]*>Prints: Atelier Lumière~', $metaBoxForm),
+);
+$results->true(
+    'the Fields meta box draws no field for the camera, which a block binding edits',
+    $metaBoxForm !== '' && !str_contains($metaBoxForm, 'foehn_meta[camera]'),
 );
 
 $results->containsAll(
@@ -342,10 +408,21 @@ $results->containsAll(
     array_keys($registered),
 );
 
-$results->same(
-    'demo settings are grouped under the page slug',
-    'theme-settings',
-    $registered['demo_show_banner']['group'] ?? null,
+// The group is what options.php checks a save against. With Polylang, the page of
+// each other language has its own group, which saves the translation of a
+// translatable setting: demo_banner_text_fr in theme-settings_fr.
+$groups = $GLOBALS['new_allowed_options'] ?? [];
+
+$results->true('demo settings are grouped under the page slug', in_array(
+    'demo_show_banner',
+    $groups['theme-settings'] ?? [],
+    true,
+));
+
+$results->true(
+    'the French page saves the French banner text',
+    in_array('demo_banner_text_fr', $groups['theme-settings_fr'] ?? [], true)
+    && !in_array('demo_banner_text', $groups['theme-settings_fr'] ?? [], true),
 );
 
 // The declared default, which get_option() alone does not answer with until the
@@ -409,8 +486,8 @@ remove_filter('pre_option_demo_banner_text', $bannerText);
 $results->true(
     'the settings form draws a native field for each setting',
     str_contains($settingsForm, '<input type="email" id="demo_contact_email" name="demo_contact_email"')
-        && str_contains($settingsForm, '<select id="demo_posts_per_archive" name="demo_posts_per_archive">')
-        && str_contains($settingsForm, '<label for="demo_banner_text">Banner text</label>'),
+    && str_contains($settingsForm, '<select id="demo_posts_per_archive" name="demo_posts_per_archive">')
+    && str_contains($settingsForm, '<label for="demo_banner_text">Banner text</label>'),
 );
 
 // A quote in the banner text that reached the attribute raw would end it, and the
@@ -424,11 +501,11 @@ $results->true('the settings form escapes a quote in a text value', str_contains
 // under the section id. Its controls are added on `customize_register`, which only
 // the Customizer fires: firing it here with a real manager is the only way to know
 // the section, the settings and the controls reach WordPress's own classes.
-$results->same(
-    'Customizer settings are grouped under the section id',
-    'demo_studio',
-    $registered['demo_studio_address']['group'] ?? null,
-);
+$results->true('Customizer settings are grouped under the section id', in_array(
+    'demo_studio_address',
+    $groups['demo_studio'] ?? [],
+    true,
+));
 
 require_once ABSPATH . WPINC . '/class-wp-customize-manager.php';
 
@@ -457,7 +534,8 @@ $imageSizes = get_intermediate_image_sizes();
 
 $results->true(
     'the thumbnail is the only core image size written on upload',
-    in_array('thumbnail', $imageSizes, true) && array_intersect(['medium', 'medium_large', 'large'], $imageSizes) === [],
+    in_array('thumbnail', $imageSizes, true)
+    && array_intersect(['medium', 'medium_large', 'large'], $imageSizes) === [],
 );
 
 // ──────────────────────────────────────────────
@@ -751,6 +829,97 @@ $results->same(
             ->get_date()
             ?->setTimezone(wp_timezone())
             ->format('m-d H:i e'),
+);
+
+// ──────────────────────────────────────────────
+// Venue locator (studiometa/foehn-places)
+//
+// run.sh seeds the venues with PlaceSeeder before these run. The unit suites render
+// the package templates over stubs; this checks the registration in WordPress.
+// ──────────────────────────────────────────────
+
+$results->true('the place post type is registered', post_type_exists('place'));
+$results->same('its archive is at /venues/', home_url('/venues/'), get_post_type_archive_link('place'));
+$results->true('the project facet taxonomy is attached to place', is_object_in_taxonomy('place', 'venue_region'));
+
+$venues = Studiometa\Foehn\Places\Models\Place::query()->limit(-1)->get();
+
+$results->true('the venues are seeded', count($venues) >= 9);
+$results->true('Place::query() gives the project subclass', ($venues[0] ?? null) instanceof Demo\Models\Venue);
+$results->same(
+    'the venue without coordinates is not locatable',
+    8,
+    count(Studiometa\Foehn\Places\Models\Place::locatable()),
+);
+
+$placesLocations = apply_filters('timber/locations', []);
+
+$results->true('PlacesHooks registers the @places namespace', isset($placesLocations['places']));
+$results->same(
+    'the theme override comes before the package template',
+    get_template_directory() . '/templates/places',
+    $placesLocations['places'][0] ?? null,
+);
+$results->same(
+    'the facet taxonomies of the demo exist on place',
+    ['place_type', 'venue_region'],
+    Studiometa\Foehn\Kernel::get(Studiometa\Foehn\Places\Search\PlaceSearch::class)->facetTaxonomies(),
+);
+
+// ──────────────────────────────────────────────
+// Pre-publish accessibility checks
+//
+// The block post editor gets the checks with their configuration inlined before
+// them. The configuration must name the image and heading level attributes of the
+// demo blocks: a block it leaves out is a block the checks do not see. Last, because
+// the current screen it sets makes is_admin() true.
+// ──────────────────────────────────────────────
+
+require_once ABSPATH . 'wp-admin/includes/class-wp-screen.php';
+require_once ABSPATH . 'wp-admin/includes/screen.php';
+
+$editorScreen = WP_Screen::get('post');
+$editorScreen->is_block_editor(true);
+$editorScreen->set_current_screen();
+
+do_action('enqueue_block_editor_assets');
+
+$prepublishScript = (string) wp_scripts()->get_inline_script_data(PrepublishChecks::HANDLE, 'before');
+$prepublish = json_decode(
+    // WordPress appends a sourceURL comment to an inline script.
+    (string) preg_replace(
+        '/^window\.foehnPrepublishChecks = (.*?);\s*(?:\/\/# sourceURL=\S*\s*)?$/s',
+        '$1',
+        $prepublishScript,
+    ),
+    true,
+);
+
+$results->true('the pre-publish checks are enqueued in the block editor', wp_script_is(
+    PrepublishChecks::HANDLE,
+    'enqueued',
+));
+
+// foehn.local.config.php copies the option from the shared file, so in ddev too the
+// checks refuse to publish a post with an accessibility issue.
+$results->same('accessibility issues block publication', true, $prepublish['blockPublication'] ?? null);
+
+$results->same(
+    'the checks read the hero background image and heading level',
+    ['images' => ['backgroundId' => 'Background image'], 'headings' => ['headingLevel']],
+    $prepublish['blocks']['theme/hero'] ?? null,
+);
+
+$results->same(
+    'the checks read the callout icon',
+    ['images' => ['iconId' => 'Icon'], 'headings' => []],
+    $prepublish['blocks']['theme/callout'] ?? null,
+);
+
+$results->same(
+    'the checks read the contact sheet photographs',
+    ['images' => ['imageIds' => 'Photographs'], 'headings' => []],
+    $prepublish['blocks']['theme/contact-sheet'] ?? null,
 );
 
 // ──────────────────────────────────────────────

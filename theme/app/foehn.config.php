@@ -22,11 +22,17 @@ use Studiometa\Foehn\Hooks\YouTubeNoCookieHooks;
 use Studiometa\Foehn\Images\ContentImageHooks;
 use Studiometa\Foehn\Images\GlideTransformer;
 use Studiometa\Foehn\Images\ImageCacheHooks;
+use Studiometa\Foehn\Places\Hooks\PlacesHooks;
 use Tempest\Discovery\DiscoveryCacheStrategy;
 
 return new FoehnConfig(
     discoveryCacheStrategy: DiscoveryCacheStrategy::FULL,
     imageTransformer: GlideTransformer::class,
+    // The pre-publish checks refuse to publish a post with an image that has no
+    // alternative text, a second level 1 heading or a jump in heading levels. Drafts
+    // still save. The demo blocks give their images and heading levels to the checks
+    // through the `image`, `gallery` and `headingLevel` controls.
+    blockPublicationOnAccessibilityIssues: true,
     hooks: [
         // Removes empty paragraphs from content, and the "Category:" and "Series:"
         // prefixes from archive titles: the archive template prints the name alone.
@@ -74,5 +80,8 @@ return new FoehnConfig(
         // endpoint is the only one its constants can describe.
         S3UploadsEndpoint::class,
         YouTubeNoCookieHooks::class,
+        // The venue locator at /venues/: the place meta box, the search of the
+        // archive, and the @places Twig namespaces. See app/places.config.php.
+        PlacesHooks::class,
     ],
 );

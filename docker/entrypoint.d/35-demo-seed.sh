@@ -98,7 +98,7 @@ foehn_demo_seed() {
     # volume seeded at an older revision runs them again, which the seeders allow
     # because they find what they wrote by slug or by meta. A deploy that adds a page
     # then reaches the volume already serving the site.
-    foehn_demo_revision=3
+    foehn_demo_revision=6
 
     # The marker, and not `wp core is-installed`. The two answer different
     # questions, and the difference is a state this script reached on its first
@@ -177,6 +177,13 @@ foehn_demo_seed() {
         return 1
     fi
 
+    # Polylang, which gives the site English and French. Before the seeders:
+    # LanguageSeeder adds the languages.
+    if ! foehn_demo_run 'wp plugin activate polylang'; then
+        echo "🛑 ERROR ($script_name): the Polylang plugin could not be activated. The container will not start." >&2
+        return 1
+    fi
+
     # With a bucket, `humanmade/s3-uploads` replaces the uploads directory with an
     # `s3://` stream wrapper, and it has to be active *before* anything is
     # uploaded: `get_attached_file()` returns the path the plugin decides, and a
@@ -226,4 +233,24 @@ foehn_demo_seed() {
     echo "ℹ️ NOTICE ($script_name): the portfolio is up at ${WP_HOME:-the configured URL}."
 }
 
-foehn_demo_require_salts && foehn_demo_seed
+# The search indexes of studiometa/foehn-search, at each boot and not only on the first.
+# They are files in `/app/storage/search/`, not on the volume, so each deploy starts
+# with none. The demo has some forty posts, so this takes a few seconds.
+foehn_demo_reindex() {
+    script_name="demo-seed"
+
+    # `foehn_demo_run` is the helper that `foehn_demo_seed` defines, which has run.
+    # The site the seed left uninstalled, without DEMO_ADMIN_PASSWORD, has nothing to index.
+    if ! foehn_demo_run 'wp core is-installed' >/dev/null 2>&1; then
+        return 0
+    fi
+
+    # Without an index, the search page finds nothing on a site that looks fine. So a
+    # failure fails the boot, as the steps of the seed do.
+    if ! foehn_demo_run 'wp foehn-search reindex'; then
+        echo "🛑 ERROR ($script_name): the search indexes could not be built. The container will not start." >&2
+        return 1
+    fi
+}
+
+foehn_demo_require_salts && foehn_demo_seed && foehn_demo_reindex

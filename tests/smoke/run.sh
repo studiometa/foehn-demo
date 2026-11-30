@@ -87,6 +87,11 @@ $(ddev exec 'cd /var/www/html && wp media import tests/smoke/fixtures/uploads-pr
 
 printf '✓ an image imported into the media library (attachment %s)\n' "$attachment"
 
+# The venues of the place locator are not in the database dump: seed them, and flush
+# the rules of the /venues/ archive that the place post type adds.
+ddev exec 'cd /var/www/html && wp foehn seed --class=PlaceSeeder && wp foehn rewrite:flush' >/dev/null ||
+	fail 'could not seed the venues of the place locator'
+
 ddev exec "cd /var/www/html && wp eval-file tests/smoke/assertions.php $attachment" ||
 	fail 'integration assertions failed'
 
@@ -236,6 +241,41 @@ printf '✓ %s\n' "RestApiAuth removes the users route for a visitor"
 check_page "/" '>Environment: local<' "the footer prints the environment"
 # SettingsSeeder turns the banner on, so the public demo says it is one.
 check_page "/" 'class="banner' "the banner from the theme settings is on every page"
+
+# Polylang: English, the default language, and French under /fr/. The header prints
+# the languages() switcher, one link for each language, with no line breaks here.
+switcher() {
+	curl -sk "$url$1" | tr -s '[:space:]' ' ' | sed 's/.*<nav class="site-header__languages"//; s/<\/nav>.*//'
+}
+
+home_switcher="$(switcher /)"
+grep -qF "href=\"$url/\" hreflang=\"en\" lang=\"en\" aria-current=\"true\"" <<<"$home_switcher" ||
+	fail "the switcher of the homepage does not mark English as the current language
+$home_switcher"
+grep -qF "href=\"$url/fr/\" hreflang=\"fr\"" <<<"$home_switcher" ||
+	fail "the switcher of the homepage does not link its French translation at /fr/
+$home_switcher"
+printf '✓ %s\n' "the language switcher of the homepage links its French translation"
+
+french_switcher="$(switcher /fr/)"
+grep -qF "href=\"$url/fr/\" hreflang=\"fr\" lang=\"fr\" aria-current=\"true\"" <<<"$french_switcher" ||
+	fail "the switcher of /fr/ does not mark French as the current language
+$french_switcher"
+grep -qF "href=\"$url/\" hreflang=\"en\"" <<<"$french_switcher" ||
+	fail "the switcher of /fr/ does not link the English homepage
+$french_switcher"
+printf '✓ %s\n' "the language switcher of /fr/ links the English homepage"
+
+# The About page has no French translation, so French links to the French home page.
+about_switcher="$(switcher /about/)"
+grep -qF "href=\"$url/fr/\" hreflang=\"fr\"" <<<"$about_switcher" ||
+	fail "the switcher of a page without a translation does not link the French home page
+$about_switcher"
+printf '✓ %s\n' "a page without a translation links French to the French home page"
+
+# The banner text is a translatable setting: demo_banner_text_fr on /fr/.
+check_page "/" 'A demonstration of the Føhn framework' "the homepage shows the English banner text"
+check_page "/fr/" 'Une démonstration du framework Føhn' "/fr/ shows the French banner text of the translatable setting"
 check_page "/projects/" "index-row__title" "the projects index lists the series"
 check_page "/projects/page/2/" "<html" "project pagination keeps a full-page fallback"
 # /projects/series/<slug>/ was taken by the rule WordPress adds for the attachments
@@ -256,8 +296,81 @@ check_page "/about/" 'class="hero hero--small' "the about page opens with the he
 check_page "/about/" 'callout callout--success' "the about page holds the commission pattern, callout included"
 check_page "/about/" 'minute read' "the reading-time binding computes its value on the about page"
 check_page "/projects/corridors/" '<p class="wp-block-paragraph">Hasselblad 500C/M' "core/post-meta binds the camera meta in a project's content"
+# The fields of the "Fields" meta box, one for each control, as ProjectSeeder saves them.
+check_page "/projects/corridors/" '<span>Medium format film</span>' "a project page prints the label of its format select"
+check_page "/projects/corridors/" 'Prints: Atelier Lumière<br />' "a project page prints its credits textarea, line by line"
+check_page "/projects/corridors/" 'href="mailto:prints@example.com"' "a project page links the email of its prints"
+check_page "/projects/corridors/" 'href="tel:+33388000001"' "a project page links the phone of its prints"
+if curl -sk "$url/projects/silhouettes/" | grep -q 'href="mailto:prints@example.com"'; then
+	fail "/projects/silhouettes/ links the prints email, but its prints checkbox is off"
+fi
+printf '✓ %s\n' "a project without the prints checkbox prints no contact"
 # The footer links every page to it, so a missing page is a 404 on every page.
 check_page "/legal/" "Unsplash licence" "the legal page the footer links to exists"
+
+# The venue locator. Without JavaScript the archive is a searchable, filterable list:
+# a GET form, the facets, and the server-rendered result.
+check_page "/venues/" 'id="place-search"' "the venue locator renders its search form"
+check_page "/venues/" 'name="place_type\[\]"' "the venue locator renders the place_type facet"
+check_page "/venues/" 'name="venue_region\[\]"' "the venue locator renders the project facet"
+check_page "/venues/" 'id="foehn-section-place-results"' "the venue results are a section"
+check_page "/venues/?q=lyon" "Halle aux photographies" "a text search finds a venue by its city"
+check_page "/venues/?near=45.764,4.8357&radius=10" "places-item__distance" "a radius search shows distances"
+check_page "/venues/" "places-item__hours" "the theme override of PlaceItem shows the project field"
+check_page "/venues/?view=map" "places-map" "the map view renders the map shell, or its unavailable state"
+# The Fetch elements add the section selection to their own destination with `params`,
+# never with a `src` that would carry one page's path into every history entry.
+check_page "/venues/" 'data-option-params="{&quot;foehn_sections&quot;:&quot;place-filters,place-summary,place-results,place-pagination&quot;}"' "the venue locator requests its sections through params"
+check_page "/venues/?q=lyon&foehn_sections=place-filters,place-summary,place-results,place-pagination" 'data-foehn-section="place-pagination"' "a section request answers the four place sections"
+
+# A request that breaks the contract answers 400, for the page and for its sections.
+for path in "/venues/?view=globe" "/venues/?place_type=unknown" "/venues/?view=globe&foehn_sections=place-results"; do
+	status="$(curl -sk -o /dev/null -w '%{http_code}' "$url$path")"
+	[ "$status" = "400" ] || fail "GET $path returned HTTP $status, not 400"
+done
+printf '✓ %s\n' "an invalid venue search answers 400, page and sections"
+
+# The search (studiometa/foehn-search). The indexes are files, not in the database
+# dump: rebuild them, as restore.sh and the image entrypoint do.
+reindex="$(ddev exec 'cd /var/www/html && wp foehn-search reindex' 2>&1 | tr -d '\r' || true)"
+grep -q 'Search indexes rebuilt\.' <<<"$reindex" || fail "wp foehn-search reindex did not rebuild the indexes
+$(grep -v Deprecated <<<"$reindex" | tail -8)"
+printf '✓ %s\n' "wp foehn-search reindex rebuilds the indexes"
+
+# A typo still finds the series, and the page groups the results by post type.
+check_page "/?s=coridors" '<span class="index-row__title">Corridors</span>' "a search with a typo finds the project"
+check_page "/?s=coridors" 'id="search-group-project"' "the search page groups the results by post type"
+check_page "/?s=coridors" 'search-group__all" href="[^"]*post_type=project' "a group links to all its results"
+# ProjectDocument adds the client of a series to its document.
+check_page "/?s=grille" '<span class="index-row__title">Objects</span>' "a search finds a project by its client"
+# ... and its location: "Basel" is in no title, excerpt or content.
+check_page "/?s=basel" '<span class="index-row__title">Corridors</span>' "a search finds a project by its location"
+
+# PageDocument keeps the Home and Journal listings out of the index, and only them:
+# About mentions Water Journal, so it is still found.
+pages="$(curl -sk "$url/?s=journal&post_type=page")"
+grep -q '<span class="index-row__title">About</span>' <<<"$pages" || fail "a search for journal does not find the About page"
+if grep -q '<span class="index-row__title">Journal</span>' <<<"$pages"; then
+	fail "the Journal listing page is in the search index"
+fi
+printf '✓ %s\n' "the listing pages stay out of the search index"
+
+# The post type facet keeps the journal post and drops the project of the same name.
+facet="$(curl -sk "$url/?s=corridors&post_type=post")"
+grep -q '<span class="index-row__title">Notes on Corridors</span>' <<<"$facet" ||
+	fail "the post type facet lost the journal post"
+if grep -q '<span class="index-row__title">Corridors</span>' <<<"$facet"; then
+	fail "the post type facet kept a project in the journal results"
+fi
+grep -q '<span aria-current="true">Posts (' <<<"$facet" || fail "the post type facet does not mark the current type"
+printf '✓ %s\n' "the post type facet filters the results"
+
+# The suggestions of the search field, from the REST endpoint of the package.
+suggestions="$(curl -sk "$url/wp-json/foehn-search/v1/suggestions?q=coridors")"
+grep -q '"title":"Corridors"' <<<"$suggestions" || fail "the suggestions endpoint did not suggest Corridors
+$(head -c 400 <<<"$suggestions")"
+printf '✓ %s\n' "the suggestions endpoint suggests a project from a typo"
+check_page "/" 'data-component="SearchSuggestions"' "the header search field mounts the suggestions"
 
 # The journal is where the content blocks are seen. Each needle is the block's own
 # markup, so a block that rendered nothing fails here.
@@ -501,6 +614,44 @@ printf '✓ a parameter outside the allowlist reaches nothing\n'
 # the package is a `suggest` and absent.
 check_page "/about/" 'data-component="Accordion"' "an @ui component renders through the Twig namespace"
 
+# #[AsJsonLd] and JsonLd::add(), read as a visitor gets them: each script must be
+# valid JSON, and each node where Føhn prints it. A project page gets the node of
+# ProjectJsonLd in <head>. The About page gets the FAQPage that its FAQ block adds while
+# it renders, so in the body: Føhn prints it on wp_footer.
+project_json_ld="$(curl -sk "$url/projects/corridors/" | php tests/smoke/json-ld.php)" ||
+	fail "a project page holds JSON-LD that is not valid JSON"
+[ "$project_json_ld" = "head CreativeWorkSeries" ] || fail "a project page does not hold its CreativeWorkSeries in <head>
+$project_json_ld"
+about_json_ld="$(curl -sk "$url/about/" | php tests/smoke/json-ld.php)" ||
+	fail "the about page holds JSON-LD that is not valid JSON"
+[ "$about_json_ld" = "body FAQPage" ] || fail "the FAQ block of the about page does not add its FAQPage in the footer
+$about_json_ld"
+printf '✓ %s\n' "a project page and the FAQ block print valid JSON-LD, each where Føhn puts it"
+
+# The values of the nodes, not only their type: ProjectJsonLd reads them through the
+# accessors of Demo\Models\Project, so an accessor that returns nothing leaves the
+# type in place and the node empty. One photograph per plate of the page.
+corridors_series="$(curl -sk "$url/projects/corridors/" | php tests/smoke/json-ld.php CreativeWorkSeries)" ||
+	fail "a project page has no CreativeWorkSeries node"
+corridors_plates="$(curl -sk "$url/projects/corridors/" | grep -c 'class="plate ')"
+for line in \
+	"@id $url/projects/corridors/#series" \
+	"url $url/projects/corridors/" \
+	"name Corridors" \
+	"description Six months spent in the circulation spaces of office buildings, photographing what nobody looks at on the way through." \
+	"hasPart $corridors_plates Photograph" \
+	"locationCreated Strasbourg, Basel" \
+	"sponsor Self-initiated"; do
+	grep -qxF "$line" <<<"$corridors_series" || fail "the CreativeWorkSeries of a project page does not hold: $line
+$corridors_series"
+done
+[ "$corridors_plates" -ge 5 ] || fail "the corridors page shows $corridors_plates photographs, expected at least 5"
+about_faq="$(curl -sk "$url/about/" | php tests/smoke/json-ld.php FAQPage)" ||
+	fail "the about page has no FAQPage node"
+grep -qxF "mainEntity 4 Question" <<<"$about_faq" || fail "the FAQPage of the about page does not hold the 4 questions of its block
+$about_faq"
+printf '✓ %s\n' "the JSON-LD of a project holds its photographs, place, client and URL, and the FAQPage its 4 questions"
+
 # Unsplash asks that photographers be credited. The credit is stored on the
 # attachment at import and printed under every plate, so its absence is a licensing
 # problem rather than a cosmetic one.
@@ -582,6 +733,21 @@ trace="$(ddev exec "cd /var/www/html && wp foehn trace $trace_id --format=json" 
 grep -q '"controller":"Demo\\\\Controllers\\\\PageController"' <<<"$trace" || fail "wp foehn trace $trace_id does not name PageController
 $(head -c 400 <<<"$trace")"
 printf '✓ %s\n' "a request trace names the controller that rendered the page"
+
+# PageSeeder writes the About page with two scheduled paragraphs: one shows between
+# its two dates, the other only from 2099. Checked on the site restored from
+# demo.sql.gz, before the seed below, so a dump without them fails here.
+about="$(curl -sk "$url/about/")"
+grep -q 'Open studio on the first Saturday' <<<"$about" || fail "the about page does not show the paragraph scheduled for now"
+grep -q 'The retrospective opens' <<<"$about" && fail "the about page shows the paragraph scheduled from 2099"
+printf '✓ %s\n' "a scheduled block shows only between its dates"
+
+# The editor half: the "Schedule" panel script that composer install copies from
+# studiometa/foehn. Without it, BlockSchedule enqueues nothing and says nothing while
+# debug is off, so editors cannot set the dates.
+schedule_status="$(curl -sk -o /dev/null -w '%{http_code}' "$url/wp-content/foehn/schedule.js")"
+[ "$schedule_status" = "200" ] || fail "GET /wp-content/foehn/schedule.js answered HTTP $schedule_status"
+printf '✓ %s\n' "the Schedule panel script is served"
 
 # The seeders in theme/app/Seeders write the whole portfolio, and they must be
 # idempotent: on a site that already holds it, they find every post by slug and
