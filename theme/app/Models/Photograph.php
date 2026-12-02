@@ -40,16 +40,25 @@ final class Photograph extends Image
         return new LinkData(url: is_string($url) ? $url : '', title: $name);
     }
 
+    /** The post meta that Demo\Jobs\MeasurePlaceholderColorHandler writes. */
+    public const string PLACEHOLDER_COLOR = 'placeholder_color';
+
     /**
-     * The widths a plate is cut at: the `src` of photograph.twig and its wide `srcset` entry.
+     * The average colour of the photograph, as `#rrggbb`, or null before the job has
+     * measured it. The lazy Figure shows it until the file loads.
      */
-    public const array PLATE_WIDTHS = [600, 1200];
+    public function placeholderColor(): ?string
+    {
+        $color = $this->meta(self::PLACEHOLDER_COLOR);
+
+        return is_string($color) && preg_match('/^#[0-9a-f]{6}$/', $color) === 1 ? $color : null;
+    }
 
     /**
      * The transform of the plate at a width: 3:4 standing, 3:2 lying down, in WebP.
      *
-     * photograph.twig gives it to `image_url()`, and Demo\Jobs\WarmPlatesHandler requests
-     * the same URLs, so the transforms it caches are the ones the page asks for.
+     * photograph.twig gives it to `image_url()` for the URL of the template, which
+     * FigureGlide then sizes to the plate.
      *
      * @return array{w: int, h: int, fit: string, fm: string}
      */
