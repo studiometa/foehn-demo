@@ -12,8 +12,14 @@ declare(strict_types=1);
  * Exits non-zero on the first failure so CI stops with a readable message.
  */
 
+use Demo\Logging\LevelLogger;
+use Psr\Log\LoggerInterface;
 use Studiometa\Foehn\Blocks\PrepublishChecks;
+use Studiometa\Foehn\Config\DiscoveryConfig;
+use Studiometa\Foehn\Config\ErrorsConfig;
 use Studiometa\Foehn\Config\FoehnConfig;
+use Studiometa\Foehn\Config\ImageConfig;
+use Studiometa\Foehn\Config\TraceConfig;
 use Studiometa\Foehn\Contracts\ImageTransformer;
 use Studiometa\Foehn\Discovery;
 use Studiometa\Foehn\Discovery\CliCommandDiscovery;
@@ -78,8 +84,25 @@ $declared = require get_template_directory() . '/app/foehn.config.php';
 $results->same('foehn.config.php is loaded (opt-in hooks)', $declared->hooks, $config->hooks);
 
 // In ddev and CI the environment is `local`, so foehn.local.config.php replaces the
-// shared file: it starts from it and turns the developer options on.
-$results->true('foehn.local.config.php is the one loaded in local', $config->debug && $config->tracesRequests());
+// FoehnConfig of the shared file, and the `local` files of the errors and the traces
+// turn the developer options on.
+$results->true('foehn.local.config.php is the one loaded in local', $config->debug);
+$results->true(
+    'errors.local.config.php is the one loaded in local',
+    Kernel::get(ErrorsConfig::class)->recordErrors === true,
+);
+$results->true(
+    'trace.local.config.php is the one loaded in local',
+    Kernel::get(TraceConfig::class)->traceRequests === true,
+);
+
+// The file of one environment changes its own config only: errors.config.php still
+// turns the browser errors on in every environment, and discovery.config.php the cache.
+$results->true('the browser errors are recorded', Kernel::get(ErrorsConfig::class)->recordsBrowserErrors());
+$results->true(
+    'discovery.config.php turns the discovery cache on',
+    Kernel::get(DiscoveryConfig::class)->isCacheEnabled(),
+);
 
 $results->true('opt-in security hooks are applied', has_filter('xmlrpc_enabled') !== false);
 
@@ -89,8 +112,15 @@ $results->true('DisableFileEditor turns off the file editor', defined('DISALLOW_
 // The config also names a driver, and naming one is the whole of the opt-in: with
 // none, image_url() hands back the source URL and every page still renders — so
 // nothing on the front end would look wrong if this silently reverted.
-$results->same('an image transformer is configured', GlideTransformer::class, $config->imageTransformer);
+$results->same(
+    'an image transformer is configured',
+    GlideTransformer::class,
+    Kernel::get(ImageConfig::class)->transformer,
+);
 $results->true('the container resolves it', Kernel::get(ImageTransformer::class) instanceof GlideTransformer);
+
+// logger.config.php gives the logger of the demo, which writes the level and the context.
+$results->true('logger.config.php sets the PSR-3 logger', Kernel::get(LoggerInterface::class) instanceof LevelLogger);
 
 // ──────────────────────────────────────────────
 // Vendor discovery: the framework's own classes
@@ -822,6 +852,17 @@ $results->same(
             ->format('m-d H:i e'),
 );
 
+$newYearMonitor =
+    Kernel::get(Studiometa\Foehn\Jobs\JobRegistry::class)->getCrons(
+        'foehn/demo/jobs/flush_page_cache_at_new_year',
+    )[0]['monitor'] ?? null;
+
+$results->same(
+    'it has a Sentry cron monitor with the slug from its hook and its expression',
+    ['foehn-demo-jobs-flush_page_cache_at_new_year', '0 0 1 1 *'],
+    $newYearMonitor === null ? null : [$newYearMonitor->slug, $newYearMonitor->expression],
+);
+
 // ──────────────────────────────────────────────
 // Venue locator (studiometa/foehn-places)
 //
@@ -892,8 +933,8 @@ $results->true('the pre-publish checks are enqueued in the block editor', wp_scr
     'enqueued',
 ));
 
-// foehn.local.config.php copies the option from the shared file, so in ddev too the
-// checks refuse to publish a post with an accessibility issue.
+// prepublish-checks.config.php has no file for `local`, so in ddev too the checks refuse
+// to publish a post with an accessibility issue.
 $results->same('accessibility issues block publication', true, $prepublish['blockPublication'] ?? null);
 
 $results->same(
