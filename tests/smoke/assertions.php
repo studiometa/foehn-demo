@@ -158,9 +158,12 @@ $results->containsAll('the theme Twig filter is registered', ['plural'], array_m
 $results->containsAll(
     'every framework discovery is found by scanning',
     [
+        Discovery\AdminListDiscovery::class,
         Discovery\BlockCategoryDiscovery::class,
         Discovery\BlockDiscovery::class,
         Discovery\BlockPatternDiscovery::class,
+        Discovery\BlockStyleDiscovery::class,
+        Discovery\BlockVariationDiscovery::class,
         Discovery\CliCommandDiscovery::class,
         Discovery\ContextProviderDiscovery::class,
         Discovery\CronDiscovery::class,
@@ -257,6 +260,7 @@ $results->containsAll(
         'theme/fact',
         'theme/faq',
         'theme/faq-question',
+        'theme/photo-licence',
     ],
     array_keys(WP_Block_Type_Registry::get_instance()->get_all_registered()),
 );
@@ -280,6 +284,25 @@ $results->true(
     'the contact sheet declares interactivity support',
     ($blockTypes->get_registered('theme/contact-sheet')?->supports['interactivity'] ?? false) === true,
 );
+
+// `blockHooks` reaches the block type, where the Block Hooks API reads it.
+$results->same(
+    'the photo licence is hooked after each contact sheet',
+    ['theme/contact-sheet' => 'after'],
+    $blockTypes->get_registered('theme/photo-licence')?->block_hooks,
+);
+
+// Demo\Blocks\FieldNote declares a style and a variation of a core block.
+$results->true('the field note block style is registered on the core group block', WP_Block_Styles_Registry::get_instance()->is_registered(
+    'core/group',
+    'field-note',
+));
+
+$results->true('the field note block variation is a variation of the core group block', in_array(
+    'field-note',
+    array_column($blockTypes->get_registered('core/group')?->get_variations() ?? [], 'name'),
+    true,
+));
 
 $results->same(
     'the contact sheet loads its own view script module',
@@ -317,6 +340,24 @@ $results->containsAll(
     'demo menus are registered',
     ['header', 'footer', 'legal'],
     array_keys(get_registered_nav_menus()),
+);
+
+// #[AsAdminColumn] and #[AsAdminFilter] on Project. WP-CLI is not the admin, so the
+// list table hooks are not added here: this asserts what the discovery found. The
+// framework smoke suite runs the real list table.
+$projectListTables = array_values(array_filter(
+    Kernel::get(DiscoveryRunner::class)->getDiscoveries()[Discovery\AdminListDiscovery::class]->tables(),
+    static fn(Studiometa\Foehn\Admin\PostListTable $table): bool => $table->postType === 'project',
+));
+$results->same(
+    'the project list has the admin columns and filters',
+    [['year', 'client', 'photographs'], ['capture_format', 'has_film']],
+    $projectListTables === []
+        ? []
+        : [
+            array_map(static fn($column): string => $column->key, $projectListTables[0]->columns),
+            array_map(static fn($filter): string => $filter->key, $projectListTables[0]->filters),
+        ],
 );
 
 // A meta key registered against every post type instead of one is the mistake

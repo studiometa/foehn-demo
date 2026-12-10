@@ -18,6 +18,20 @@ fail() {
 	exit 1
 }
 
+# `ddev exec` starts the ddev CLI on each call, which costs about 0.7 s more than
+# `docker exec`. This script makes many calls, so `ddev exec` goes through `docker
+# exec` on the web container of this project: same user, same working directory,
+# same environment. When Docker does not find the container, `ddev exec` runs.
+web_container="$(docker ps --filter "label=com.ddev.approot=$(pwd)" --filter label=com.docker.compose.service=web --format '{{.Names}}' 2>/dev/null | head -n1 || true)"
+ddev() {
+	if [ "$1" = exec ] && [ -n "$web_container" ]; then
+		shift
+		docker exec "$web_container" bash -c "$*"
+	else
+		command ddev "$@"
+	fi
+}
+
 # `|| true` because a WordPress that cannot boot makes wp exit non-zero, and
 # `set -o pipefail` would then end the run here with status 255 and no message —
 # the fail below is what has something to say about it.
@@ -110,6 +124,14 @@ ddev exec "cd /var/www/html && wp eval-file tests/smoke/assertions.php $attachme
 # one. `wp cli cmd-dump` cannot see them: it never loads WordPress.
 ddev exec 'cd /var/www/html && wp foehn discovery:status' >/dev/null 2>&1 ||
 	fail '`wp foehn discovery:status` did not run'
+
+# Every page Føhn finds, with a signed request: the home page, the archives, one post
+# of each post type, one term of each taxonomy, the 404 and search controllers, the
+# rewrite rules and REST routes with no parameter. It fails on a status of 500 or more
+# and on any warning PHP recorded. The pages above check what each one shows.
+ddev exec 'cd /var/www/html && wp foehn smoke' || fail '`wp foehn smoke` found a page that fails'
+
+printf '✓ wp foehn smoke: every page Føhn finds returns no server error and records no PHP error\n'
 
 printf '✓ wp foehn commands are registered\n'
 
@@ -484,11 +506,27 @@ grep -q '"title":"Corridors"' <<<"$suggestions" || fail "the suggestions endpoin
 $(head -c 400 <<<"$suggestions")"
 printf '✓ %s\n' "the suggestions endpoint suggests a project from a typo"
 check_page "/" 'data-component="SearchSuggestions"' "the header search field mounts the suggestions"
+# The suggestions of the venue locator: venues only. "Corridors" is a project, so the
+# same query limited to the venues does not suggest it.
+venues="$(curl -sk "$url/wp-json/foehn-search/v1/suggestions?q=galery&post_type=place&lang=en")"
+grep -q '"title":"Galerie du Jour"' <<<"$venues" || fail "the venue suggestions did not suggest Galerie du Jour
+$(head -c 400 <<<"$venues")"
+projects="$(curl -sk "$url/wp-json/foehn-search/v1/suggestions?q=coridors&post_type=place&lang=en")"
+if grep -o '"type":"[^"]*"' <<<"$venues" | grep -v '"type":"place"' >/dev/null || grep -q '"title"' <<<"$projects"; then
+	fail "the venue suggestions hold a post that is not a venue"
+fi
+printf '✓ %s\n' "the suggestions endpoint suggests the venues only with post_type=place"
+status="$(curl -sk -o /dev/null -w '%{http_code}' "$url/wp-json/foehn-search/v1/suggestions?q=a&post_type=attachment")"
+[ "$status" = "400" ] || fail "the suggestions endpoint answered HTTP $status, not 400, to a post type that is not searchable"
+printf '✓ %s\n' "the suggestions endpoint answers 400 to a post type that is not searchable"
+check_page "/venues/" 'data-component="SearchSuggestions" data-option-endpoint="[^"]*post_type=place&#038;lang=en"' "the venue locator field mounts the venue suggestions"
 
 # The journal is where the content blocks are seen. Each needle is the block's own
 # markup, so a block that rendered nothing fails here.
 check_page "/notes-on-corridors/" 'data-wp-interactive="theme/contact-sheet"' "a journal post holds the interactive contact sheet"
 check_page "/notes-on-corridors/" "data-wp-context=" "the contact sheet carries its per-instance context"
+# No seeder writes the photo licence: its block hook inserts it after the contact sheet.
+check_page "/notes-on-corridors/" 'class="photo-licence' "a block hook inserts the photo licence after the contact sheet"
 check_page "/notes-on-corridors/" 'class="facts__row' "a journal post holds a facts block with its fact rows"
 check_page "/notes-on-corridors/" 'class="related-projects' "a journal post links projects picked with a posts control"
 check_page "/editions-press-kit/" '\.pdf" download' "a journal post links the PDF picked with a file control"
@@ -971,6 +1009,12 @@ after="$(content_counts)"
 
 printf '✓ wp foehn seed runs again and duplicates nothing\n'
 
+# Demo\Blocks\FieldNote declares a block style and a block variation of the core
+# group block, and JournalSeeder writes a field note. Checked after the seed above,
+# which writes the note on a site restored from an older dump.
+check_page "/notes-on-corridors/" '<aside class="[^"]*is-style-field-note' "a journal post holds a group with the field note block style"
+check_page "/notes-on-corridors/" 'is-style-field-note { border-left' "the inline style of the field note block style is printed"
+
 # The release step of the deploy runs the migrations of theme/app/Migrations. A
 # second run finds nothing to do, and migrate:status then lists none as pending.
 migrate_output="$(ddev exec 'cd /var/www/html && wp foehn migrate && wp foehn migrate' 2>&1)" ||
@@ -985,3 +1029,13 @@ if ! grep -qE '^run +[^ ]+ +2026-12-01_add_french_translation ' <<<"$migrate_sta
 $migrate_status"
 fi
 printf '✓ wp foehn migrate runs the demo migrations once, and none is pending\n'
+
+# #[AsAbility] on Demo\Abilities\FindProjects: the REST API of the Abilities API
+# lists the ability with the input schema that Føhn made from FindProjectsInput, and
+# runs it. The output is a list of ProjectSummary DTOs, turned into arrays.
+abilities="$(ddev exec 'cd /var/www/html && wp eval-file tests/smoke/abilities.php' 2>&1 | tr -d '\r' || true)"
+if ! grep -qx 'listed public year,limit' <<<"$abilities" || ! grep -qE '^ran 1 .+' <<<"$abilities"; then
+	fail "the REST API does not list or run the demo/find-projects ability
+$(grep -v Deprecated <<<"$abilities" | tail -12)"
+fi
+printf '✓ the REST API lists the demo/find-projects ability and runs it\n'
