@@ -207,6 +207,12 @@ $results->true(
     'the ButtonLinkBuilder fragment adds its link field inside the group',
     function_exists('acf_get_field') && is_array(acf_get_field('field_project_press_press_link_link')),
 );
+// The flexible content field of pages needs ACF Pro to show in the editor, but its
+// field group registers on the free plugin: AcfLayouts::of() built its layouts.
+$results->true(
+    'the #[AsAcfFieldGroup] with the page sections is registered with ACF',
+    function_exists('acf_get_field_group') && is_array(acf_get_field_group('group_page_sections')),
+);
 
 // The framework's #[AsCliCommand] classes live in the same vendor package. WP-CLI
 // defers command registration, so its command tree cannot be read from inside
@@ -349,6 +355,24 @@ $results->same(
     array_values(array_unique(array_column($blockCategories, 'slug'))),
     array_column($blockCategories, 'slug'),
 );
+
+// `allowed-blocks.config.php`: the editor of a post gets the list of its post type,
+// with `theme/*` expanded to the registered demo blocks. A page has no list.
+$allowedBlocks = static function (string $postType): array|bool {
+    $post = get_posts(['post_type' => $postType, 'numberposts' => 1, 'post_status' => 'any'])[0] ?? null;
+
+    return $post instanceof WP_Post ? get_allowed_block_types(new WP_Block_Editor_Context(['post' => $post])) : false;
+};
+
+$results->same('a testimonial offers paragraphs only', ['core/paragraph'], $allowedBlocks('testimonial'));
+
+$results->containsAll(
+    'a project offers the demo blocks through the theme/* pattern',
+    ['core/paragraph', 'core/group', 'theme/section', 'theme/contact-sheet', 'theme/facts'],
+    (array) $allowedBlocks('project'),
+);
+
+$results->true('a page offers all the blocks', $allowedBlocks('page') === true);
 
 $results->containsAll(
     'demo menus are registered',

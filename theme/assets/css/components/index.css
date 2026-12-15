@@ -834,6 +834,27 @@
   cursor: pointer;
 }
 
+/* ── Print request ──────────────────────────────────────── */
+
+/* The form of a project page uses the filter bar, with one hairline under each field. */
+.print-request__form input {
+  padding: 0.25rem 0;
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  border-bottom: var(--rule-width) solid var(--color-ink);
+  border-radius: 0;
+}
+
+.print-request__error {
+  color: var(--color-mute);
+}
+
+.print-request__sent {
+  padding-block: clamp(1rem, 3vw, 1.5rem);
+}
+
 /* ── Copy link ──────────────────────────────────────────── */
 
 /* A button that reads as a label, like the links beside it. */
@@ -899,4 +920,20 @@
 .filters__chip {
   padding: 0.125rem 0.5rem;
   border: var(--rule-width) solid var(--color-ink);
+}
+
+/* ── Load more ──────────────────────────────────────────── */
+
+.load-more:not(:empty) {
+  display: flex;
+  justify-content: center;
+  margin-top: 3rem;
+}
+
+.load-more__link {
+  font-size: var(--text-small);
+  font-weight: 500;
+  text-transform: uppercase;
+  letter-spacing: var(--tracking-label);
+  border-bottom: var(--rule-width) solid var(--color-ink);
 }
